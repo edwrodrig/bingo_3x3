@@ -1,5 +1,13 @@
 # Progreso
 
+## 2026-11-22 · Control de sonido y transferencia de TV
+
+- El control remoto solicita activar o desactivar el sonido de la TV y muestra
+  si el navegador de la TV lo permitió o lo bloqueó.
+- La TV muestra un código de vinculación renovable incluso cuando ya está en
+  uso. Otra cuenta puede tomar el control con confirmación; la transferencia
+  inicia un sorteo nuevo y conserva la modalidad.
+
 ## 2026-11-15 · Presentación del sorteo y control
 
 - Cada bolita nueva aparece en la TV con una revelación a pantalla completa,

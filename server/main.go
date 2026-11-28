@@ -29,16 +29,18 @@ type animation struct {
 }
 
 type game struct {
-	ID          string    `json:"id"`
-	OwnerID     string    `json:"ownerId,omitempty"`
-	Code        string    `json:"code,omitempty"`
-	CodeExpires time.Time `json:"codeExpires,omitempty"`
-	Paired      bool      `json:"paired"`
-	Drawn       []int     `json:"drawn"`
-	Mode        string    `json:"mode"`
-	Theme       string    `json:"theme"`
-	Animation   animation `json:"animation"`
-	Revision    int64     `json:"revision"`
+	ID           string    `json:"id"`
+	OwnerID      string    `json:"ownerId,omitempty"`
+	Code         string    `json:"code,omitempty"`
+	CodeExpires  time.Time `json:"codeExpires,omitempty"`
+	Paired       bool      `json:"paired"`
+	Drawn        []int     `json:"drawn"`
+	Mode         string    `json:"mode"`
+	Theme        string    `json:"theme"`
+	Animation    animation `json:"animation"`
+	SoundEnabled bool      `json:"soundEnabled"`
+	SoundStatus  string    `json:"soundStatus"`
+	Revision     int64     `json:"revision"`
 }
 
 func validMode(mode string) bool { return mode == "3x3" || mode == "4x4" || mode == "5x5" }
@@ -222,6 +224,12 @@ func main() {
 		if !validMode(g.Mode) {
 			g.Mode = "3x3"
 		}
+		a.ensurePairCodeLocked(g)
+		if g.SoundEnabled {
+			g.SoundStatus = "pending"
+		} else {
+			g.SoundStatus = "off"
+		}
 		if g.Paired && g.OwnerID == "" {
 			if owner := a.ownerLocked(); owner != nil {
 				g.OwnerID = owner.ID
@@ -242,6 +250,7 @@ func main() {
 	mux.HandleFunc("PATCH /api/users/{username}", a.updateUser)
 	mux.HandleFunc("GET /api/tv/init", a.tvInit)
 	mux.HandleFunc("GET /api/tv/events", a.tvEvents)
+	mux.HandleFunc("POST /api/tv/sound", a.tvSound)
 	mux.HandleFunc("POST /api/pair", a.pair)
 	mux.HandleFunc("GET /api/remote/state", a.remoteState)
 	mux.HandleFunc("GET /api/remote/tvs", a.remoteTVs)
@@ -427,7 +436,7 @@ func (a *app) listUsers(w http.ResponseWriter, r *http.Request) {
 	sort.Slice(users, func(i, j int) bool { return users[i].Username < users[j].Username })
 	jsonReply(w, 200, users)
 }
-func validPassword(password string) bool { return len(password) >= 12 && len(password) <= 72 }
+func validPassword(password string) bool { return len(password) >= 9 && len(password) <= 72 }
 func (a *app) createUser(w http.ResponseWriter, r *http.Request) {
 	if _, ok := a.requireOwner(w, r); !ok {
 		return
@@ -446,7 +455,7 @@ func (a *app) createUser(w http.ResponseWriter, r *http.Request) {
 	}
 	username := strings.ToLower(strings.TrimSpace(input.Username))
 	if !usernamePattern.MatchString(username) || !validPassword(input.Password) {
-		bad(w, 400, "Usuario inválido o contraseña menor de 12 caracteres.")
+		bad(w, 400, "Usuario inválido o contraseña menor de 9 caracteres.")
 		return
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(input.Password), bcrypt.DefaultCost)
@@ -485,7 +494,7 @@ func (a *app) changePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !validPassword(input.Password) {
-		bad(w, 400, "La contraseña debe tener entre 12 y 72 caracteres.")
+		bad(w, 400, "La contraseña debe tener entre 9 y 72 caracteres.")
 		return
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(input.Password), bcrypt.DefaultCost)
@@ -581,6 +590,26 @@ func (a *app) publishLocked(id string) {
 		}
 	}
 }
+func (a *app) ensurePairCodeLocked(g *game) {
+	if g.Code != "" && time.Now().Before(g.CodeExpires) {
+		return
+	}
+	for {
+		code := strings.ToUpper(token(3))
+		unique := true
+		for _, other := range a.games {
+			if other != g && other.Code == code && time.Now().Before(other.CodeExpires) {
+				unique = false
+				break
+			}
+		}
+		if unique {
+			g.Code = code
+			g.CodeExpires = time.Now().Add(10 * time.Minute)
+			return
+		}
+	}
+}
 func (a *app) tvInit(w http.ResponseWriter, r *http.Request) {
 	id := readCookie(r, "bingo_tv")
 	a.mu.Lock()
@@ -590,23 +619,7 @@ func (a *app) tvInit(w http.ResponseWriter, r *http.Request) {
 		g = &game{ID: id, Drawn: []int{}, Mode: "3x3", Theme: "space"}
 		a.games[id] = g
 	}
-	if !g.Paired && (g.Code == "" || time.Now().After(g.CodeExpires)) {
-		for {
-			code := strings.ToUpper(token(3))
-			unique := true
-			for _, other := range a.games {
-				if other.Code == code && time.Now().Before(other.CodeExpires) {
-					unique = false
-					break
-				}
-			}
-			if unique {
-				g.Code = code
-				break
-			}
-		}
-		g.CodeExpires = time.Now().Add(10 * time.Minute)
-	}
+	a.ensurePairCodeLocked(g)
 	if err := a.saveLocked(); err != nil {
 		a.mu.Unlock()
 		bad(w, 500, "No se pudo guardar el juego")
@@ -667,6 +680,39 @@ func (a *app) events(w http.ResponseWriter, r *http.Request, id string, stillAll
 	}
 }
 func (a *app) tvEvents(w http.ResponseWriter, r *http.Request) { a.events(w, r, a.tvID(r), nil) }
+func (a *app) tvSound(w http.ResponseWriter, r *http.Request) {
+	if !sameOrigin(r) {
+		bad(w, 403, "Origen no permitido")
+		return
+	}
+	var input struct {
+		Status string `json:"status"`
+	}
+	if err := decode(r, &input); err != nil || (input.Status != "ready" && input.Status != "blocked") {
+		bad(w, 400, "Estado de sonido inválido")
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	g := a.games[a.tvID(r)]
+	if g == nil || !g.SoundEnabled {
+		bad(w, 404, "Sonido no solicitado")
+		return
+	}
+	if g.SoundStatus != input.Status {
+		previous := g.SoundStatus
+		g.SoundStatus = input.Status
+		g.Revision++
+		if err := a.saveLocked(); err != nil {
+			g.SoundStatus = previous
+			g.Revision--
+			bad(w, 500, "No se pudo guardar el estado del sonido")
+			return
+		}
+		a.publishLocked(g.ID)
+	}
+	jsonReply(w, 200, map[string]bool{"ok": true})
+}
 func (a *app) remoteEvents(w http.ResponseWriter, r *http.Request) {
 	u, ok := a.requireUser(w, r)
 	if !ok {
@@ -682,7 +728,13 @@ func (a *app) remoteEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	a.events(w, r, g.ID, func() bool {
 		current, ok := a.currentUser(r)
-		return ok && current.ID == u.ID
+		if !ok || current.ID != u.ID {
+			return false
+		}
+		a.mu.Lock()
+		active := g.Paired && g.OwnerID == u.ID
+		a.mu.Unlock()
+		return active
 	})
 }
 func (a *app) remoteState(w http.ResponseWriter, r *http.Request) {
@@ -759,7 +811,8 @@ func (a *app) pair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input struct {
-		Code string `json:"code"`
+		Code  string `json:"code"`
+		Force bool   `json:"force"`
 	}
 	if err := decode(r, &input); err != nil {
 		bad(w, 400, err.Error())
@@ -767,28 +820,61 @@ func (a *app) pair(w http.ResponseWriter, r *http.Request) {
 	}
 	code := strings.ToUpper(strings.TrimSpace(input.Code))
 	a.mu.Lock()
+	if a.failed == nil {
+		a.failed = map[string][]time.Time{}
+	}
+	failureKey := "pair:" + u.ID
+	now := time.Now()
+	recent := a.failed[failureKey][:0]
+	for _, attempt := range a.failed[failureKey] {
+		if now.Sub(attempt) < time.Minute {
+			recent = append(recent, attempt)
+		}
+	}
+	a.failed[failureKey] = recent
+	if len(recent) >= 10 {
+		a.mu.Unlock()
+		bad(w, 429, "Espera un minuto antes de probar otro código.")
+		return
+	}
 	var selected *game
 	for _, g := range a.games {
-		if g.Code == code && !g.Paired && time.Now().Before(g.CodeExpires) {
+		if g.Code == code && time.Now().Before(g.CodeExpires) {
 			selected = g
 			break
 		}
 	}
 	if selected == nil {
+		a.failed[failureKey] = append(a.failed[failureKey], now)
 		a.mu.Unlock()
 		bad(w, 404, "Código inválido o vencido.")
 		return
+	}
+	if selected.Paired && !input.Force {
+		a.mu.Unlock()
+		bad(w, 409, "La TV ya está en uso. Confirma para terminar esa partida y tomar el control.")
+		return
+	}
+	previous := *selected
+	if selected.Paired {
+		selected.Drawn = []int{}
+		selected.Animation = animation{}
+		selected.SoundEnabled = false
+		selected.SoundStatus = "off"
 	}
 	selected.Paired = true
 	selected.OwnerID = u.ID
 	selected.Code = ""
 	selected.CodeExpires = time.Time{}
+	a.ensurePairCodeLocked(selected)
 	selected.Revision++
 	if err := a.saveLocked(); err != nil {
+		*selected = previous
 		a.mu.Unlock()
 		bad(w, 500, "No se pudo guardar el vínculo")
 		return
 	}
+	delete(a.failed, failureKey)
 	a.publishLocked(selected.ID)
 	id := selected.ID
 	a.mu.Unlock()
@@ -867,6 +953,17 @@ func (a *app) action(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		g.Theme = input.Value
+	case "sound":
+		if input.Value != "on" && input.Value != "off" {
+			bad(w, 400, "Estado de sonido desconocido")
+			return
+		}
+		g.SoundEnabled = input.Value == "on"
+		if g.SoundEnabled {
+			g.SoundStatus = "pending"
+		} else {
+			g.SoundStatus = "off"
+		}
 	case "animation":
 		if input.Value != "win" && input.Value != "try-again" {
 			bad(w, 400, "Animación desconocida")

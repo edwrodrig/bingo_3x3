@@ -53,6 +53,25 @@ func TestDrawUndoResetAndAnimation(t *testing.T) {
 	if status, g := call("reset", ""); status != 200 || len(g.Drawn) != 0 {
 		t.Fatal("nueva partida falló")
 	}
+	if status, _ := call("sound", "invalid"); status != 400 {
+		t.Fatal("se aceptó un estado de sonido inválido")
+	}
+	if status, g := call("sound", "on"); status != 200 || !g.SoundEnabled || g.SoundStatus != "pending" {
+		t.Fatal("no se solicitó el sonido")
+	}
+	statusBody, _ := json.Marshal(map[string]string{"status": "ready"})
+	statusRequest := httptest.NewRequest(http.MethodPost, "http://bingo.test/api/tv/sound", bytes.NewReader(statusBody))
+	statusRequest.Header.Set("Content-Type", "application/json")
+	statusRequest.Header.Set("Origin", "http://bingo.test")
+	statusRequest.AddCookie(&http.Cookie{Name: "bingo_tv", Value: "tv"})
+	statusResponse := httptest.NewRecorder()
+	a.tvSound(statusResponse, statusRequest)
+	if statusResponse.Code != 200 || a.games["tv"].SoundStatus != "ready" {
+		t.Fatal("la TV no pudo confirmar el sonido")
+	}
+	if status, g := call("sound", "off"); status != 200 || g.SoundEnabled || g.SoundStatus != "off" {
+		t.Fatal("no se apagó el sonido")
+	}
 	if status, _ := call("mode", "6x6"); status != 400 {
 		t.Fatal("se aceptó una modalidad inválida")
 	}

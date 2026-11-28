@@ -45,6 +45,13 @@ TV mediante el QR o su código. El administrador puede crear otras cuentas,
 desactivarlas y cambiar sus claves desde el control. Cada cuenta vincula sus
 propias TV. Los datos y la contraseña local están fuera de Git.
 
+La TV muestra un código de vinculación mientras está abierta, incluso durante
+una partida. El código cambia cada diez minutos. Una cuenta nueva puede usarlo
+para tomar el control; la transferencia pide confirmación y comienza un sorteo
+nuevo. El control del teléfono también permite activar y desactivar el sonido
+de la TV. Si su navegador bloquea el audio, la TV y el control lo indican y
+hay que pulsar OK una vez en la TV para permitirlo.
+
 `npm test` comprueba el sorteo, los cartones y el PDF. `npm run build` genera
 los archivos web.
 

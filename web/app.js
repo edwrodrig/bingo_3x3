@@ -67,7 +67,9 @@ async function api(path, options = {}) {
     try {
       error = (await response.json()).error || error;
     } catch {}
-    throw new Error(error);
+    const failure = new Error(error);
+    failure.status = response.status;
+    throw failure;
   }
   return response.headers.get("Content-Type")?.includes("application/json")
     ? response.json()
@@ -174,30 +176,55 @@ async function tv() {
   root.className = "tv";
   let game = await api("/api/tv/init");
   let previousDrawn = game.drawn.length,
-    previousAnimation = game.animation?.id || 0;
-  let audioContext;
+    previousAnimation = game.animation?.id || 0,
+    previousSoundEnabled = !!game.soundEnabled;
+  let audioContext, reportedSoundStatus = "";
   const shell = h("main", { class: "tv-shell theme-" + game.theme });
-  const sound = h(
-    "button",
-    {
-      class: "sound-button",
-      onclick: () => {
-        audioContext ||= new (window.AudioContext ||
-          window.webkitAudioContext)();
-        audioContext.resume();
-        sound.textContent = "🔊 Sonido activo";
-      },
-    },
-    "🔈 Activar sonido",
-  );
+  const soundHelp = h("div", { class: "sound-help hidden" });
   const content = h("div", { class: "tv-content" });
   const reveal = h("div", { class: "draw-reveal hidden", "aria-live": "polite" });
   const overlay = h("div", { class: "celebration hidden" });
-  shell.append(sound, content, reveal, overlay);
+  shell.append(content, soundHelp, reveal, overlay);
   root.replaceChildren(shell);
   let revealTimer, celebrationTimer;
+  async function reportSoundStatus(status) {
+    if (!game.soundEnabled || game.soundStatus === status || reportedSoundStatus === status) return;
+    reportedSoundStatus = status;
+    try {
+      await post("/api/tv/sound", { status });
+    } catch {
+      reportedSoundStatus = "";
+    }
+  }
+  function attemptSound() {
+    if (!game.soundEnabled) return;
+    try {
+      const Context = window.AudioContext || window.webkitAudioContext;
+      if (!Context) throw new Error("Audio no disponible");
+      if (!audioContext) {
+        audioContext = new Context();
+        audioContext.onstatechange = () => {
+          if (audioContext.state === "running") reportSoundStatus("ready");
+        };
+      }
+      Promise.resolve(audioContext.resume()).catch(() => {});
+    } catch {
+      reportSoundStatus("blocked");
+      return;
+    }
+    setTimeout(() => {
+      reportSoundStatus(audioContext.state === "running" ? "ready" : "blocked");
+    }, 800);
+  }
+  function syncSound() {
+    reportedSoundStatus = "";
+    if (game.soundEnabled) attemptSound();
+    else if (audioContext) Promise.resolve(audioContext.suspend()).catch(() => {});
+  }
+  document.addEventListener("keydown", attemptSound);
+  document.addEventListener("pointerdown", attemptSound);
   function beep(kind = "draw") {
-    if (!audioContext) return;
+    if (!game.soundEnabled || audioContext?.state !== "running") return;
     const notes = kind === "win" ? [523, 659, 784, 1047]
       : kind === "draw" ? [392, 494, 587, 784] : [440, 660];
     notes.forEach((freq, i) => {
@@ -267,6 +294,8 @@ async function tv() {
   }
   async function render() {
     shell.className = "tv-shell theme-" + game.theme;
+    soundHelp.className = game.soundEnabled && game.soundStatus === "blocked" ? "sound-help" : "sound-help hidden";
+    soundHelp.textContent = "La TV bloqueó el audio. Pulsa OK una vez para permitirlo.";
     const theme = themes[game.theme] || themes.space;
     if (!game.paired) {
       const link = new URL(
@@ -303,6 +332,7 @@ async function tv() {
         h("div", { class: "tv-mark" }, "✦ BINGO FANTÁSTICO"),
         h("div", { class: "tv-theme" }, theme.icon + " " + theme.kicker),
         h("div", { class: "tv-count" }, `${(game.mode || "3x3").replace("x", " × ")} · ${game.drawn.length} / ${modeInfo(game.mode).total}`),
+        h("div", { class: "tv-pair-code" }, "Vincular · ", h("strong", {}, game.code || "…")),
       ),
       h(
         "div",
@@ -347,6 +377,7 @@ async function tv() {
     );
   }
   await render();
+  syncSound();
   let source = new EventSource("/api/tv/events");
   source.onmessage = async (event) => {
     const next = JSON.parse(event.data);
@@ -356,7 +387,10 @@ async function tv() {
     game = next;
     previousDrawn = game.drawn.length;
     previousAnimation = game.animation?.id || 0;
+    const soundChanged = !!game.soundEnabled !== previousSoundEnabled;
+    previousSoundEnabled = !!game.soundEnabled;
     await render();
+    if (soundChanged) syncSound();
     if (drew) showDraw(game.drawn.at(-1));
     if (animationChanged) animate(game.animation.type);
     if (!drew && !animationChanged && !game.drawn.length) {
@@ -369,9 +403,7 @@ async function tv() {
   };
   setInterval(async () => {
     if (
-      !game.paired &&
-      game.codeExpires &&
-      Date.now() > Date.parse(game.codeExpires)
+      (!game.code || !game.codeExpires || Date.now() > Date.parse(game.codeExpires))
     ) {
       try {
         game = await api("/api/tv/init");
@@ -440,7 +472,7 @@ async function remote() {
     root.className = "app-page";
     let game = null,
       source = null;
-    const codeFromURL = new URLSearchParams(location.search).get("code") || "";
+    let codeFromURL = new URLSearchParams(location.search).get("code") || "";
     const main = h("main", { class: "app-main" });
     const accountBar = h(
       "div",
@@ -496,10 +528,10 @@ async function remote() {
         });
         const newPassword = h("input", {
           type: "password",
-          placeholder: "Contraseña inicial (12+ caracteres)",
+          placeholder: "Contraseña inicial (9+ caracteres)",
           autocomplete: "new-password",
           required: "",
-          minlength: "12",
+          minlength: "9",
         });
         const note = h("p", { class: "form-error" });
         const create = h(
@@ -533,9 +565,9 @@ async function remote() {
         const rows = users.map((u) => {
           const resetInput = h("input", {
             type: "password",
-            placeholder: "Nueva contraseña (12+)",
+            placeholder: "Nueva contraseña (9+)",
             autocomplete: "new-password",
-            minlength: "12",
+            minlength: "9",
           });
           return h(
             "div",
@@ -632,6 +664,15 @@ async function remote() {
         game = JSON.parse(e.data);
         render();
       };
+      source.onerror = async () => {
+        try {
+          await api("/api/remote/state");
+        } catch {
+          source?.close();
+          game = null;
+          pairForm("Esta TV fue vinculada a otra cuenta. Usa el código de la TV para conectarte de nuevo.");
+        }
+      };
     }
     function pairForm(message = "") {
       const input = h("input", {
@@ -652,7 +693,7 @@ async function remote() {
           h(
             "p",
             {},
-            "Abre bingo.labo86.cl/tv en la pantalla y escribe su código. También puedes escanear el QR.",
+            "Escribe el código que aparece en la TV. Si ya está en uso, podrás tomar el control y comenzar una partida nueva.",
           ),
           h(
             "form",
@@ -661,7 +702,13 @@ async function remote() {
               onsubmit: async (e) => {
                 e.preventDefault();
                 try {
-                  await post("/api/pair", { code: input.value });
+                  try {
+                    await post("/api/pair", { code: input.value });
+                  } catch (ex) {
+                    if (ex.status !== 409 || !confirm("Esta TV ya está en uso. ¿Terminar la partida actual y tomar el control?")) throw ex;
+                    await post("/api/pair", { code: input.value, force: true });
+                  }
+                  codeFromURL = "";
                   history.replaceState(null, "", "/remote/");
                   game = await api("/api/remote/state");
                   connect();
@@ -719,6 +766,11 @@ async function remote() {
         theme = themes[game.theme] || themes.space;
       const mode = game.mode || "3x3";
       const total = modeInfo(mode).total;
+      const soundMessage = !game.soundEnabled ? "Apagado" : {
+        ready: "Activo en la TV",
+        blocked: "La TV bloqueó el audio. Pulsa OK una vez en la TV.",
+        pending: "Intentando activar el sonido en la TV…",
+      }[game.soundStatus] || "Intentando activar el sonido en la TV…";
       const drawBtn = h(
         "button",
         {
@@ -826,6 +878,12 @@ async function remote() {
             h("div", { class: "control-row" }, undo, reset),
             h("div", { class: "theme-picker" }, h("label", {}, "Modalidad", modeSelect),
               h("p", {}, "Usa cartones de la misma modalidad en esta partida.")),
+            h("div", { class: "theme-picker" },
+              h("button", {
+                class: "button quiet",
+                onclick: () => act("sound", game.soundEnabled ? "off" : "on"),
+              }, game.soundEnabled ? "🔇 Desactivar sonido" : "🔊 Activar sonido"),
+              h("p", {}, soundMessage)),
             h(
               "div",
               { class: "theme-picker" },
@@ -857,10 +915,20 @@ async function remote() {
         h(
           "nav",
           { class: "bottom-nav" },
+          h("button", { class: "button quiet", onclick: () => {
+            source?.close();
+            game = null;
+            codeFromURL = "";
+            pairForm();
+          } }, "🔗 Vincular otra TV"),
           h("a", { href: "/library/" }, "🖨️ Crear cartones"),
           h("a", { href: "/tv" }, "📺 Abrir TV"),
         ),
       );
+    }
+    if (codeFromURL) {
+      pairForm();
+      return;
     }
     try {
       game = await api("/api/remote/state");

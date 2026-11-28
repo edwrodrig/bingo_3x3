@@ -647,6 +647,20 @@ p {
   font-weight: 700;
   color: #ffe48a;
 }
+.tv-pair-code {
+  color: #d2d8f4;
+  font-size: clamp(1rem, 1.5vw, 1.5rem);
+  background: #ffffff23;
+  border: 1px solid #ffffff50;
+  border-radius: 999px;
+  padding: 0.4rem 0.8rem;
+  white-space: nowrap;
+}
+.tv-pair-code strong {
+  color: #ffe48a;
+  letter-spacing: 0.12em;
+  font-size: 1.3em;
+}
 .tv-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -796,18 +810,20 @@ p {
   font-weight: 700;
   margin: 1.5vh 0 0;
 }
-.sound-button {
+.sound-help {
   position: absolute;
   right: 12px;
   bottom: 10px;
   z-index: 5;
-  background: #ffffff22;
+  max-width: 25rem;
+  background: #242b4d;
   color: #fff;
   border: 1px solid #ffffff60;
   border-radius: 999px;
   padding: 0.4rem 0.7rem;
   font-size: 0.75rem;
 }
+.sound-help.hidden { display: none; }
 .draw-reveal {
   position: absolute;
   z-index: 8;
@@ -1188,6 +1204,7 @@ p {
   }
   .tv-top {
     gap: 0.25rem;
+    flex-wrap: wrap;
   }
   .tv-mark {
     font-size: 0.6rem;
@@ -1222,7 +1239,11 @@ p {
   .board-note {
     display: none;
   }
-  .sound-button {
+  .tv-pair-code {
+    font-size: 0.7rem;
+    padding: 0.2rem 0.4rem;
+  }
+  .sound-help {
     font-size: 0.6rem;
   }
 }
